@@ -4,11 +4,11 @@ import json
 import urllib.request
 from pathlib import Path
 
-API_URL = "http://192.168.2.212:8080/v1/chat/completions"
+API_URL = "http://127.0.0.1:8080/v1/chat/completions"
 MODEL = "local-model"
 TRANSLATE_PROMPT = "Translate the following text into Chinese (Simplified). Note that you should only output the translated result without any additional explanation"
-SOURCE_DIR = Path("./article")
-OUTPUT_DIR = Path("./article/translated")
+SOURCE_DIR = Path("./txt")
+OUTPUT_DIR = Path("./trans")
 
 
 def translate(text: str) -> str:

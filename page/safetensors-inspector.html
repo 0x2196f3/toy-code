@@ -166,6 +166,11 @@ details.card summary::after {
   border-color: #10b981;
   opacity: 1;
 }
+.copy-btn.copy-failed {
+  color: #ef4444;
+  border-color: #ef4444;
+  opacity: 1;
+}
 
 details.card[open] summary .expand-btn .icon {
   transform: rotate(180deg);
@@ -263,34 +268,74 @@ pre {
   overflow-wrap: anywhere;
 }
 
-.data-table-container {
+.tensor-table {
+  --tensor-row-h: 40px;
+  --tensor-cols: minmax(240px, 2fr) minmax(110px, 0.8fr) minmax(190px, 1.4fr)
+                 minmax(110px, 0.8fr) minmax(190px, 1.4fr) minmax(130px, 0.9fr);
   overflow-x: auto;
-  max-height: 600px;
-  will-change: scroll-position;
 }
-.data-table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: 13px;
-  text-align: left;
+.tensor-inner {
+  min-width: 1050px;
 }
-.data-table th {
-  position: sticky;
-  top: 0;
+.tensor-header,
+.tensor-row {
+  display: grid;
+  grid-template-columns: var(--tensor-cols);
+  align-items: center;
+}
+.tensor-header {
+  height: 42px;
   background: var(--table-head);
-  padding: 12px 20px;
-  font-weight: 600;
   border-bottom: 2px solid var(--border);
-  z-index: 10;
+  font-weight: 600;
+  font-size: 13px;
 }
-.data-table td {
-  padding: 10px 20px;
+.tensor-header > div,
+.tensor-cell {
+  padding: 0 16px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tensor-viewport {
+  height: 600px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+}
+.tensor-sizer {
+  position: relative;
+  width: 100%;
+}
+.tensor-rows {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  will-change: transform;
+}
+.tensor-row {
+  box-sizing: border-box;
+  height: var(--tensor-row-h);
   border-bottom: 1px solid var(--border);
-  word-break: break-word;
-  overflow-wrap: anywhere;
+  font-size: 13px;
 }
-.data-table tbody tr:hover {
+.tensor-row:hover {
   background: var(--table-row-hover);
+}
+.tensor-row .name-cell .val-wrapper {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+}
+.tensor-row .name-cell .val-content {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .badge {
   display: inline-block;
@@ -414,20 +459,22 @@ pre {
           <svg class="icon"><use href="#icon-chevron-down"/></svg>
         </button>
       </summary>
-      <div class="data-table-container" id="data-table-container">
-        <table class="data-table">
-          <thead>
-            <tr>
-              <th>Name</th>
-              <th>Type</th>
-              <th>Shape</th>
-              <th>Size</th>
-              <th>Offsets</th>
-              <th>Parameters</th>
-            </tr>
-          </thead>
-          <tbody id="tensors-body"></tbody>
-        </table>
+      <div class="tensor-table">
+        <div class="tensor-inner">
+          <div class="tensor-header" id="tensor-header">
+            <div>Name</div>
+            <div>Type</div>
+            <div>Shape</div>
+            <div>Size</div>
+            <div>Offsets</div>
+            <div>Parameters</div>
+          </div>
+          <div class="tensor-viewport" id="tensor-viewport">
+            <div class="tensor-sizer" id="tensor-sizer">
+              <div class="tensor-rows" id="tensor-rows"></div>
+            </div>
+          </div>
+        </div>
       </div>
     </details>
   </div>
@@ -643,18 +690,25 @@ window.SafetensorsParser = (function() {
   const rawMetadataContent = document.getElementById('raw-metadata-content');
   const parsedMetadataContainer = document.getElementById('parsed-metadata-container');
   const tensorCount = document.getElementById('tensor-count');
-  const tensorsBody = document.getElementById('tensors-body');
-  const dataTableContainer = document.getElementById('data-table-container');
+  const tensorHeader = document.getElementById('tensor-header');
+  const tensorViewport = document.getElementById('tensor-viewport');
+  const tensorSizer = document.getElementById('tensor-sizer');
+  const tensorRows = document.getElementById('tensor-rows');
   const scrollNav = document.getElementById('scroll-nav');
   const scrollTopBtn = document.getElementById('scroll-top-btn');
   const scrollBottomBtn = document.getElementById('scroll-bottom-btn');
   
   let currentData = null;
   let currentFilename = '';
+  let loadToken = 0;
 
   let currentTensors = [];
-  let renderedTensorCount = 0;
-  const CHUNK_SIZE = 100;
+
+  const TENSOR_ROW_HEIGHT = 40;
+  const TENSOR_OVERSCAN = 12;
+  let renderedStart = -1;
+  let renderedEnd = -1;
+  let tensorTick = false;
 
   function escapeHtml(str) {
     if (str === null || str === undefined) return '';
@@ -734,6 +788,7 @@ window.SafetensorsParser = (function() {
 
   async function handleFile(file) {
     if (!window.SafetensorsParser) return alert("safetensors-parser.js not found or failed to load.");
+    const token = ++loadToken;
     loading.style.display = 'block';
     resultContainer.style.display = 'none';
     currentFilename = file.name;
@@ -741,21 +796,25 @@ window.SafetensorsParser = (function() {
     statsGrid.innerHTML = '';
     rawMetadataContent.textContent = '';
     parsedMetadataContainer.innerHTML = '';
-    tensorsBody.innerHTML = '';
+    tensorRows.replaceChildren();
+    tensorSizer.style.height = '0px';
     
     setTimeout(async () => {
       try {
         const result = await window.SafetensorsParser.parseFile(file, { include_tensors: true });
+        if (token !== loadToken) return;
         currentData = result;
         renderBasicInfo(result);
         renderRawMetadata(result);
         renderParsedMetadata(result);
-        initTensorTable(result.tensors || []);
         resultContainer.style.display = 'block';
+        initTensorTable(result.tensors || []);
         checkScrollability();
       } catch (err) {
+        if (token !== loadToken) return;
         alert("Error parsing file: " + err.message);
       } finally {
+        if (token !== loadToken) return;
         loading.style.display = 'none';
         fileInput.value = '';
       }
@@ -817,7 +876,7 @@ window.SafetensorsParser = (function() {
         
         const formatted = formatValue(v);
         const valWithCopy = makeCopyableValue(rawCopyVal, formatted);
-        rows += `<tr><th>${k.replace(/_/g, ' ')}</th><td>${valWithCopy}</td></tr>`;
+        rows += `<tr><th>${escapeHtml(k.replace(/_/g, ' '))}</th><td>${valWithCopy}</td></tr>`;
       }
       if (!rows) return;
       const card = document.createElement('details');
@@ -836,58 +895,132 @@ window.SafetensorsParser = (function() {
     });
   }
 
+  function makeTensorRow(t, index) {
+    const shape = `[${t.shape.join(', ')}]`;
+    const offsets = `[${t.data_offsets.join(', ')}]`;
+    const size = formatBytes(t.size);
+    const params = formatNumber(t.parameters);
+    const row = document.createElement('div');
+    row.className = 'tensor-row';
+    row.dataset.index = index;
+    row.innerHTML = `
+      <div class="tensor-cell name-cell" title="${escapeHtml(t.name)}">${makeCopyableValue(t.name, escapeHtml(t.name))}</div>
+      <div class="tensor-cell" title="${escapeHtml(t.dtype)}"><span class="badge">${escapeHtml(t.dtype)}</span></div>
+      <div class="tensor-cell" title="${escapeHtml(shape)}">${escapeHtml(shape)}</div>
+      <div class="tensor-cell" title="${escapeHtml(size)}">${size}</div>
+      <div class="tensor-cell" title="${escapeHtml(offsets)}">${escapeHtml(offsets)}</div>
+      <div class="tensor-cell" title="${escapeHtml(params)}">${params}</div>
+    `;
+    return row;
+  }
+
+  function syncHeaderGutter() {
+    tensorHeader.style.paddingRight = Math.max(0, tensorViewport.offsetWidth - tensorViewport.clientWidth) + 'px';
+  }
+
   function initTensorTable(tensors) {
     currentTensors = tensors;
-    renderedTensorCount = 0;
+    renderedStart = -1;
+    renderedEnd = -1;
     tensorCount.textContent = formatNumber(tensors.length);
-    tensorsBody.innerHTML = '';
-    renderNextTensorChunk();
+    syncHeaderGutter();
+    tensorSizer.style.height = (tensors.length * TENSOR_ROW_HEIGHT) + 'px';
+    tensorViewport.scrollTop = 0;
+    updateTensorWindow(true);
   }
 
-  function renderNextTensorChunk() {
-    if (renderedTensorCount >= currentTensors.length) return;
-
-    const nextBatch = currentTensors.slice(renderedTensorCount, renderedTensorCount + CHUNK_SIZE);
-    const frag = document.createDocumentFragment();
-
-    nextBatch.forEach(t => {
-      const tr = document.createElement('tr');
-      tr.innerHTML = `
-        <td style="max-width:300px;">${makeCopyableValue(t.name, escapeHtml(t.name))}</td>
-        <td><span class="badge">${escapeHtml(t.dtype)}</span></td>
-        <td>[${t.shape.join(', ')}]</td>
-        <td>${formatBytes(t.size)}</td>
-        <td>[${t.data_offsets.join(', ')}]</td>
-        <td>${formatNumber(t.parameters)}</td>
-      `;
-      frag.appendChild(tr);
-    });
-
-    tensorsBody.appendChild(frag);
-    renderedTensorCount += nextBatch.length;
-  }
-
-  dataTableContainer.addEventListener('scroll', () => {
-    if (dataTableContainer.scrollTop + dataTableContainer.clientHeight >= dataTableContainer.scrollHeight - 300) {
-      renderNextTensorChunk();
+  function updateTensorWindow(force) {
+    const n = currentTensors.length;
+    if (!n) {
+      tensorRows.replaceChildren();
+      renderedStart = renderedEnd = -1;
+      return;
     }
-  }, { passive: true });
+    const viewH = tensorViewport.clientHeight || 600;
+    const firstVisible = Math.floor(tensorViewport.scrollTop / TENSOR_ROW_HEIGHT);
+    const start = Math.max(0, firstVisible - TENSOR_OVERSCAN);
+    const end = Math.min(n, firstVisible + Math.ceil(viewH / TENSOR_ROW_HEIGHT) + TENSOR_OVERSCAN);
+    if (!force && start === renderedStart && end === renderedEnd) return;
+
+    const frag = document.createDocumentFragment();
+    for (let i = start; i < end; i++) frag.appendChild(makeTensorRow(currentTensors[i], i));
+    tensorRows.replaceChildren(frag);
+    tensorRows.style.transform = `translateY(${start * TENSOR_ROW_HEIGHT}px)`;
+    renderedStart = start;
+    renderedEnd = end;
+  }
+
+  function requestTensorWindow() {
+    if (!tensorTick) {
+      tensorTick = true;
+      requestAnimationFrame(() => {
+        updateTensorWindow(false);
+        tensorTick = false;
+      });
+    }
+  }
+
+  tensorViewport.addEventListener('scroll', requestTensorWindow, { passive: true });
+  function onTensorResize() {
+    syncHeaderGutter();
+    requestTensorWindow();
+  }
+  if (typeof ResizeObserver !== 'undefined') {
+    new ResizeObserver(onTensorResize).observe(tensorViewport);
+  } else {
+    window.addEventListener('resize', onTensorResize, { passive: true });
+  }
 
   document.addEventListener('click', function(e) {
     const summary = e.target.closest('summary');
     if (!summary) return;
 
-    e.preventDefault();
+    const details = summary.closest('details');
+    if (!details) return;
 
     const expandBtn = e.target.closest('.expand-btn');
     if (expandBtn) {
-      const details = summary.closest('details');
-      if (details) {
-        details.open = !details.open;
-        checkScrollability();
-      }
+      e.preventDefault();
+      details.open = !details.open;
+      checkScrollability();
+    } else {
+      requestCheckScrollability();
     }
   });
+
+  function legacyCopyText(text) {
+    const textarea = document.createElement('textarea');
+    textarea.value = text;
+    textarea.setAttribute('readonly', '');
+    textarea.style.position = 'fixed';
+    textarea.style.top = '0';
+    textarea.style.left = '-9999px';
+    textarea.style.opacity = '0';
+    document.body.appendChild(textarea);
+    textarea.focus();
+    textarea.select();
+    textarea.setSelectionRange(0, textarea.value.length);
+    let ok = false;
+    try {
+      ok = document.execCommand('copy');
+    } catch (err) {
+      console.error('execCommand copy failed: ', err);
+    }
+    document.body.removeChild(textarea);
+    return ok;
+  }
+
+  function copyText(text) {
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      return navigator.clipboard.writeText(text).catch(err => {
+        console.warn('Clipboard API failed, using fallback: ', err);
+        if (!legacyCopyText(text)) throw err;
+      });
+    }
+    return legacyCopyText(text)
+      ? Promise.resolve()
+      : Promise.reject(new Error('Clipboard API unavailable and execCommand("copy") failed'));
+  }
 
   document.addEventListener('click', function(e) {
     const btn = e.target.closest('.copy-btn');
@@ -903,19 +1036,31 @@ window.SafetensorsParser = (function() {
         textToCopy = valContent.innerText || valContent.textContent;
       }
     }
+    if (textToCopy === null || textToCopy === undefined) return;
 
-    if (textToCopy !== null && textToCopy !== undefined) {
-      navigator.clipboard.writeText(textToCopy).then(() => {
-        btn.classList.add('copied');
-        btn.innerHTML = `<svg class="icon"><use href="#icon-check"/></svg>`;
-        setTimeout(() => {
-          btn.classList.remove('copied');
-          btn.innerHTML = `<svg class="icon"><use href="#icon-copy"/></svg>`;
-        }, 1500);
-      }).catch(err => {
-        console.error('Failed to copy: ', err);
-      });
-    }
+    const originalTitle = btn.getAttribute('title') || 'Copy value';
+    clearTimeout(btn._copyResetTimer);
+
+    copyText(textToCopy).then(() => {
+      btn.classList.remove('copy-failed');
+      btn.classList.add('copied');
+      btn.title = 'Copied!';
+      btn.innerHTML = `<svg class="icon"><use href="#icon-check"/></svg>`;
+      btn._copyResetTimer = setTimeout(() => {
+        btn.classList.remove('copied');
+        btn.title = originalTitle;
+        btn.innerHTML = `<svg class="icon"><use href="#icon-copy"/></svg>`;
+      }, 1500);
+    }).catch(err => {
+      console.error('Failed to copy: ', err);
+      btn.classList.remove('copied');
+      btn.classList.add('copy-failed');
+      btn.title = 'Copy failed — please copy manually';
+      btn._copyResetTimer = setTimeout(() => {
+        btn.classList.remove('copy-failed');
+        btn.title = originalTitle;
+      }, 2000);
+    });
   });
 
   let isTicking = false;
